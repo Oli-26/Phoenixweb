@@ -3,18 +3,57 @@ import { renderNavbar } from '../components/navbar.js';
 import { renderAbilityCard, attachAbilityCardEvents } from '../components/ability-card.js';
 import { renderCardActionButtons, attachCardActionEvents } from '../components/card-actions.js';
 import { renderMarkdown, markdownToPlain } from '../utils/markdown.js';
+import { createTagFilter } from '../components/tag-filter.js';
+import { createNumericFilter } from '../components/numeric-filter.js';
+import { syncClearAllButton } from '../components/clear-all-button.js';
+import { numericValues } from '../utils/numeric-values.js';
+import { renderHowToUseButton, attachHowToUse } from '../components/how-to-use.js';
 
 let searchTerm = '';
-let selectedTags = [];
-let excludedTags = [];
-let selectedPowers = [];
-let selectedComplexities = [];
+// const: the tag filter holds these same arrays and mutates them in place.
+const selectedTags = [];
+const excludedTags = [];
+// const: the numeric filters hold these same arrays and mutate them in place.
+const selectedPowers = [];
+const selectedComplexities = [];
 let filteredAbilities = [];
 let allAbilities = [];
 let allTags = [];
 let isModalOpen = false;
 let selectedAbility = null;
 let searchDebounceTimer = null;
+
+// Counts shown in the sheet come from the results as they stand, so a tag that
+// would return nothing reads as 0 instead of looking like a live option.
+const tagFilter = createTagFilter({
+    name: 'abilities',
+    tags: () => allTags,
+    selected: selectedTags,
+    excluded: excludedTags,
+    results: () => filteredAbilities,
+    tagsOf: ability => ability.data.tags,
+    onChange: () => refreshGrid()
+});
+
+// Values are read off the catalogue rather than fixed at 1-5, so a rating that
+// only exists in newly added abilities still gets a button.
+const powerFilter = createNumericFilter({
+    name: 'abilities',
+    label: 'Power',
+    type: 'power',
+    values: () => numericValues(allAbilities, ability => ability.data.power),
+    selected: selectedPowers,
+    onChange: () => refreshGrid()
+});
+
+const complexityFilter = createNumericFilter({
+    name: 'abilities',
+    label: 'Complexity',
+    type: 'complexity',
+    values: () => numericValues(allAbilities, ability => ability.data.complexity),
+    selected: selectedComplexities,
+    onChange: () => refreshGrid()
+});
 
 function truncateDescription(description) {
     const plain = markdownToPlain(description);
@@ -61,13 +100,6 @@ function performSearch() {
     }
 
     filteredAbilities = results;
-}
-
-function getNumericFilterClass(value, list, type) {
-    if (!list.includes(value)) return '';
-    if (type === 'power') return 'power-active';
-    if (type === 'complexity') return 'complexity-active';
-    return 'active';
 }
 
 function renderGrid() {
@@ -126,26 +158,13 @@ export function render() {
         filteredAbilities = allAbilities;
     }
 
-    const powerButtons = [1,2,3,4,5].map(i =>
-        `<button class="${getNumericFilterClass(i, selectedPowers, 'power')}" data-power="${i}">${i}</button>`
-    ).join('');
-
-    const complexityButtons = [1,2,3,4,5].map(i =>
-        `<button class="${getNumericFilterClass(i, selectedComplexities, 'complexity')}" data-complexity="${i}">${i}</button>`
-    ).join('');
-
-    const tagButtons = allTags.map(tag =>
-        `<button class="filter-tag ${tagStateClass(tag)}" data-tag="${escapeHtml(tag)}" title="Click to include, again to exclude">
-            ${escapeHtml(tag)}${tagAffix(tag)}
-        </button>`
-    ).join('');
-
     return `
     ${renderNavbar()}
     <div class="ability-browser">
         <div class="browser-header">
             <h1>Ability Directory</h1>
             <p class="subtitle">Browse and search through ${allAbilities.length} abilities</p>
+            ${renderHowToUseButton('ability')}
         </div>
         <div class="browser-layout">
             <div class="main-panel">
@@ -155,14 +174,8 @@ export function render() {
                 </div>
 
                 <div class="filters-container">
-                    <div class="filter-group">
-                        <div class="filter-label">Power</div>
-                        <div class="numeric-filters" id="power-filters">${powerButtons}</div>
-                    </div>
-                    <div class="filter-group">
-                        <div class="filter-label">Complexity</div>
-                        <div class="numeric-filters" id="complexity-filters">${complexityButtons}</div>
-                    </div>
+                    ${powerFilter.renderGroup()}
+                    ${complexityFilter.renderGroup()}
                     ${hasActiveFilters() ? `
                     <button class="clear-all-filters" id="clear-all-filters">
                         <svg class="clear-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -172,13 +185,7 @@ export function render() {
                     </button>` : ''}
                 </div>
 
-                <div class="filter-section">
-                    <div class="filter-header">
-                        <span>Filter by Tags</span>
-                        ${selectedTags.length > 0 || excludedTags.length > 0 ? '<button class="clear-filters" id="clear-tags">Clear Tags</button>' : ''}
-                    </div>
-                    <div class="tag-filters">${tagButtons}</div>
-                </div>
+                ${tagFilter.renderTrigger()}
 
                 ${renderActiveFiltersSummary()}
 
@@ -214,6 +221,10 @@ export function render() {
 
 function refreshGrid() {
     performSearch();
+    tagFilter.refresh();
+    powerFilter.refresh();
+    complexityFilter.refresh();
+    syncClearAllButton(hasActiveFilters(), clearAllFilters);
     const grid = document.getElementById('abilities-grid');
     if (grid) grid.innerHTML = renderGrid();
     attachGridEvents();
@@ -253,13 +264,13 @@ function attachChipEvents() {
     document.querySelectorAll('.chip-remove[data-toggle-power]').forEach(btn => {
         btn.addEventListener('click', (e) => {
             e.stopPropagation();
-            togglePower(parseFloat(btn.dataset.togglePower));
+            powerFilter.toggle(parseFloat(btn.dataset.togglePower));
         });
     });
     document.querySelectorAll('.chip-remove[data-toggle-complexity]').forEach(btn => {
         btn.addEventListener('click', (e) => {
             e.stopPropagation();
-            toggleComplexity(parseFloat(btn.dataset.toggleComplexity));
+            complexityFilter.toggle(parseFloat(btn.dataset.toggleComplexity));
         });
     });
     document.querySelectorAll('.chip-remove[data-toggle-tag]').forEach(btn => {
@@ -270,110 +281,23 @@ function attachChipEvents() {
     });
 }
 
-function togglePower(value) {
-    const idx = selectedPowers.indexOf(value);
-    if (idx !== -1) selectedPowers.splice(idx, 1);
-    else selectedPowers.push(value);
-    refreshGrid();
-    updateFilterButtons();
-}
-
-function toggleComplexity(value) {
-    const idx = selectedComplexities.indexOf(value);
-    if (idx !== -1) selectedComplexities.splice(idx, 1);
-    else selectedComplexities.push(value);
-    refreshGrid();
-    updateFilterButtons();
-}
-
 // The chip's x means "drop this filter", not "advance it to the next state".
 function removeTag(tag) {
-    selectedTags = selectedTags.filter(t => t !== tag);
-    excludedTags = excludedTags.filter(t => t !== tag);
-    refreshGrid();
-    updateTagButtons();
-}
-
-// Off -> include -> exclude -> off, so one control covers both filter senses.
-function toggleTag(tag) {
     const inc = selectedTags.indexOf(tag);
+    if (inc !== -1) selectedTags.splice(inc, 1);
     const exc = excludedTags.indexOf(tag);
-
-    if (inc !== -1) {
-        selectedTags.splice(inc, 1);
-        excludedTags.push(tag);
-    } else if (exc !== -1) {
-        excludedTags.splice(exc, 1);
-    } else {
-        selectedTags.push(tag);
-    }
-
+    if (exc !== -1) excludedTags.splice(exc, 1);
     refreshGrid();
-    updateTagButtons();
 }
 
 function clearAllFilters() {
-    selectedTags = [];
-    excludedTags = [];
-    selectedPowers = [];
-    selectedComplexities = [];
+    tagFilter.clear();
+    powerFilter.clear();
+    complexityFilter.clear();
     searchTerm = '';
     const input = document.getElementById('search-input');
     if (input) input.value = '';
     refreshGrid();
-    updateFilterButtons();
-    updateTagButtons();
-}
-
-function updateFilterButtons() {
-    document.querySelectorAll('#power-filters button').forEach(btn => {
-        const val = parseFloat(btn.dataset.power);
-        btn.className = getNumericFilterClass(val, selectedPowers, 'power');
-    });
-    document.querySelectorAll('#complexity-filters button').forEach(btn => {
-        const val = parseFloat(btn.dataset.complexity);
-        btn.className = getNumericFilterClass(val, selectedComplexities, 'complexity');
-    });
-
-    const clearBtn = document.getElementById('clear-all-filters');
-    if (clearBtn && !hasActiveFilters()) {
-        clearBtn.style.display = 'none';
-    } else if (!clearBtn && hasActiveFilters()) {
-        const container = document.querySelector('.filters-container');
-        if (container) {
-            container.insertAdjacentHTML('beforeend', `
-            <button class="clear-all-filters" id="clear-all-filters">
-                <svg class="clear-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M6 18L18 6M6 6l12 12" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-                Clear All
-            </button>`);
-            document.getElementById('clear-all-filters').addEventListener('click', clearAllFilters);
-        }
-    }
-}
-
-function tagStateClass(tag) {
-    if (selectedTags.includes(tag)) return 'active';
-    if (excludedTags.includes(tag)) return 'excluded';
-    return '';
-}
-
-function tagAffix(tag) {
-    if (selectedTags.includes(tag)) return '<span class="tag-close">&times;</span>';
-    if (excludedTags.includes(tag)) return '<span class="tag-close">&minus;</span>';
-    return '';
-}
-
-function updateTagButtons() {
-    document.querySelectorAll('.filter-tag[data-tag]').forEach(btn => {
-        const tag = btn.dataset.tag;
-        btn.className = `filter-tag ${tagStateClass(tag)}`.trim();
-        const affix = tagAffix(tag);
-        const existing = btn.querySelector('.tag-close');
-        if (existing) existing.remove();
-        if (affix) btn.insertAdjacentHTML('beforeend', affix);
-    });
 }
 
 function openModal(ability) {
@@ -382,6 +306,7 @@ function openModal(ability) {
     const overlay = document.getElementById('ability-modal-overlay');
     const body = document.getElementById('ability-modal-body');
     overlay.style.display = 'flex';
+    overlay.querySelector('.modal-content').scrollTop = 0;
     body.innerHTML = renderCardActionButtons('ability') + renderAbilityCard(ability);
     attachAbilityCardEvents(ability);
     attachCardActionEvents(body, 'ability', ability);
@@ -405,6 +330,7 @@ function openExtraInfo(ability) {
     const overlay = document.getElementById('ability-extra-info-overlay');
     const body = document.getElementById('ability-extra-info-body');
     overlay.style.display = 'flex';
+    overlay.querySelector('.modal-content').scrollTop = 0;
     body.innerHTML = `
         <div class="extra-info-modal">
             <div class="extra-info-header">
@@ -435,28 +361,14 @@ export function init() {
         });
     }
 
-    document.querySelectorAll('#power-filters button').forEach(btn => {
-        btn.addEventListener('click', () => togglePower(parseFloat(btn.dataset.power)));
-    });
-
-    document.querySelectorAll('#complexity-filters button').forEach(btn => {
-        btn.addEventListener('click', () => toggleComplexity(parseFloat(btn.dataset.complexity)));
-    });
-
-    document.querySelectorAll('.filter-tag[data-tag]').forEach(btn => {
-        btn.addEventListener('click', () => toggleTag(btn.dataset.tag));
-    });
+    const root = document.getElementById('app') || document;
+    attachHowToUse(root);
+    tagFilter.init(root);
+    powerFilter.init(root);
+    complexityFilter.init(root);
 
     const clearAllBtn = document.getElementById('clear-all-filters');
     if (clearAllBtn) clearAllBtn.addEventListener('click', clearAllFilters);
-
-    const clearTagsBtn = document.getElementById('clear-tags');
-    if (clearTagsBtn) clearTagsBtn.addEventListener('click', () => {
-        selectedTags = [];
-        excludedTags = [];
-        refreshGrid();
-        updateTagButtons();
-    });
 
     attachGridEvents();
     attachChipEvents();

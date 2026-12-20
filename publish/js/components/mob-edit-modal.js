@@ -1,3 +1,5 @@
+import { renderTagEditor, mountTagEditor, readTagEditor } from './tag-editor.js';
+
 export function renderMobEditModal() {
     return `
     <div id="mob-edit-overlay" class="modal-overlay" style="display:none;">
@@ -181,8 +183,7 @@ function renderForm(mob, world) {
         </div>
 
         <div class="edit-field">
-            <label for="edit-mob-tags">Tags (comma-separated)</label>
-            <input type="text" id="edit-mob-tags" value="${escapeAttr((d.tags || []).join(', '))}" placeholder="Tag1, Tag2" />
+            ${renderTagEditor('edit-mob-tags')}
         </div>
 
         <div class="edit-field">
@@ -265,6 +266,7 @@ export function showMobEditModal(mob, world, onSave) {
     currentSpecialties = (mob.data.specialties || []).map(s => ({ ...s }));
 
     form.innerHTML = renderForm(mob, world);
+    mountTagEditor('edit-mob-tags', mob.data.tags || []);
 
     function attachDynamicEvents() {
         // Weapon events
@@ -374,8 +376,7 @@ export function showMobEditModal(mob, world, onSave) {
     function handleSave() {
         syncFromInputs();
 
-        const tagsRaw = document.getElementById('edit-mob-tags').value;
-        const tags = tagsRaw.split(',').map(t => t.trim()).filter(t => t.length > 0);
+        const tags = readTagEditor('edit-mob-tags');
 
         const updatedMob = {
             id: mob.id,

@@ -1,7 +1,9 @@
 import { getClient, isConfigured } from './supabase-client.js';
+import { track } from './telemetry.js';
 import { sanitizeAbility, sanitizeMob } from '../utils/sanitize.js';
 
-const CACHE_KEY = 'phoenix_catalog_v1';
+// v2 carries the tag group map; a v1 cache has no field to fall back on.
+const CACHE_KEY = 'phoenix_catalog_v2';
 const PAGE_SIZE = 1000;
 // A cold visit still has to download the catalogue, but a stale-revision check
 // must never leave the app hanging on a slow or paused backend.
@@ -15,6 +17,7 @@ const BUNDLED_MOB_FILES = {
 
 let abilities = [];
 let mobsByWorld = {};
+let tagGroups = {};
 let source = 'none';   // 'remote' | 'cache' | 'bundled' | 'none'
 let loadPromise = null;
 
@@ -24,6 +27,12 @@ export function getCatalogAbilities() {
 
 export function getCatalogMobs(world) {
     return mobsByWorld[world] || [];
+}
+
+// Curated tag -> group overrides. Anything absent is classified client-side,
+// so an empty map is a working state, not a failure.
+export function getTagGroupOverrides() {
+    return tagGroups;
 }
 
 // Which copy the app is actually rendering, so the admin page can say so.
@@ -75,7 +84,12 @@ async function doLoad() {
 function apply(snapshot, from) {
     abilities = snapshot.abilities || [];
     mobsByWorld = snapshot.mobsByWorld || {};
+    tagGroups = snapshot.tagGroups || {};
     source = from;
+
+    // A backend that is quietly unreachable looks fine from the outside: the app
+    // boots on cached or bundled data. Count it so the panel can say otherwise.
+    if (from !== 'remote') track('catalog.fallback', { source: from });
 }
 
 async function fetchRevision() {
@@ -106,11 +120,25 @@ async function fetchRows(revision) {
         if (data.length < PAGE_SIZE) break;
     }
 
-    return toSnapshot(rows, revision);
+    return toSnapshot(rows, revision, await fetchTagGroups());
 }
 
-function toSnapshot(rows, revision) {
-    const snapshot = { revision, abilities: [], mobsByWorld: {} };
+// Small enough to never page, and a failure here must not cost the catalogue:
+// the client's own classifier covers every tag without it.
+async function fetchTagGroups() {
+    try {
+        const client = await getClient();
+        const { data, error } = await client.from('tag_groups').select('tag, tag_group');
+        if (error) throw error;
+        return Object.fromEntries((data || []).map(row => [row.tag, row.tag_group]));
+    } catch (err) {
+        console.warn('Tag groups unavailable, falling back to classification:', err.message);
+        return {};
+    }
+}
+
+function toSnapshot(rows, revision, groups = {}) {
+    const snapshot = { revision, abilities: [], mobsByWorld: {}, tagGroups: groups };
 
     for (const row of rows) {
         if (row.kind === 'ability') {
@@ -129,7 +157,7 @@ function toSnapshot(rows, revision) {
 // The files still shipped in data/ — last-ditch fallback, and what a brand-new
 // visitor sees if the backend is down on their very first visit.
 async function loadBundled() {
-    const snapshot = { revision: null, abilities: [], mobsByWorld: {} };
+    const snapshot = { revision: null, abilities: [], mobsByWorld: {}, tagGroups: {} };
 
     try {
         const res = await fetch('data/abilities.json');
@@ -365,4 +393,43 @@ export function invalidateCatalogCache() {
     try {
         localStorage.removeItem(CACHE_KEY);
     } catch { /* nothing to do */ }
+}
+
+// ---------------------------------------------------------------- tag groups
+
+// Moderators may file a tag that has no group yet; only admins may move one that
+// already has (RLS decides, not this).
+export async function setTagGroup(tag, group) {
+    const client = await getClient();
+    const { error } = await client
+        .from('tag_groups')
+        .upsert({ tag, tag_group: group }, { onConflict: 'tag' });
+    if (error) throw error;
+    // The in-memory map is what the filter and the edit screens read, so a
+    // regrouping has to show without a reload; the cache drop is for next time.
+    tagGroups = { ...tagGroups, [tag]: group };
+    invalidateCatalogCache();
+}
+
+// Drops the override so the tag goes back to whatever the classifier says.
+export async function clearTagGroup(tag) {
+    const client = await getClient();
+    const { error } = await client.from('tag_groups').delete().eq('tag', tag);
+    if (error) throw error;
+    const next = { ...tagGroups };
+    delete next[tag];
+    tagGroups = next;
+    invalidateCatalogCache();
+}
+
+// One round trip for "file everything the backfill never saw".
+export async function setTagGroups(entries) {
+    if (entries.length === 0) return;
+    const client = await getClient();
+    const { error } = await client
+        .from('tag_groups')
+        .upsert(entries.map(([tag, group]) => ({ tag, tag_group: group })), { onConflict: 'tag' });
+    if (error) throw error;
+    tagGroups = { ...tagGroups, ...Object.fromEntries(entries) };
+    invalidateCatalogCache();
 }

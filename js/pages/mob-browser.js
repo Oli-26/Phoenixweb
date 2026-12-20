@@ -3,15 +3,56 @@ import { renderNavbar } from '../components/navbar.js';
 import { renderMobCard, attachMobCardEvents } from '../components/mob-card.js';
 import { renderCardActionButtons, attachCardActionEvents } from '../components/card-actions.js';
 import { renderMarkdown, markdownToPlain } from '../utils/markdown.js';
+import { createTagFilter } from '../components/tag-filter.js';
+import { createNumericFilter } from '../components/numeric-filter.js';
+import { syncClearAllButton } from '../components/clear-all-button.js';
+import { numericValues } from '../utils/numeric-values.js';
+import { renderHowToUseButton, attachHowToUse } from '../components/how-to-use.js';
 
 let searchTerm = '';
-let selectedTags = [];
-let excludedTags = [];
+// const: the filters hold these same arrays and mutate them in place.
+const selectedTags = [];
+const excludedTags = [];
+const selectedPowers = [];
+const selectedComplexities = [];
 let filteredMobs = [];
 let allMobs = [];
 let allTags = [];
 let currentWorld = '';
 let searchDebounceTimer = null;
+
+// One instance for the module: the pages re-render, the filter's own listeners
+// are bound once. Counts come from the results as they stand, so a tag that
+// would return nothing reads as 0.
+const tagFilter = createTagFilter({
+    name: 'mobs',
+    tags: () => allTags,
+    selected: selectedTags,
+    excluded: excludedTags,
+    results: () => filteredMobs,
+    tagsOf: mob => mob.data.tags,
+    onChange: () => refreshGrid()
+});
+
+// Values come from the loaded world, so a world whose mobs carry no ratings
+// shows no rating filters at all.
+const powerFilter = createNumericFilter({
+    name: 'mobs',
+    label: 'Power',
+    type: 'power',
+    values: () => numericValues(allMobs, mob => mob.data.power),
+    selected: selectedPowers,
+    onChange: () => refreshGrid()
+});
+
+const complexityFilter = createNumericFilter({
+    name: 'mobs',
+    label: 'Complexity',
+    type: 'complexity',
+    values: () => numericValues(allMobs, mob => mob.data.complexity),
+    selected: selectedComplexities,
+    onChange: () => refreshGrid()
+});
 
 function truncateDescription(description) {
     const plain = markdownToPlain(description);
@@ -27,7 +68,9 @@ function escapeHtml(str) {
 }
 
 function hasActiveFilters() {
-    return selectedTags.length > 0 || excludedTags.length > 0 || searchTerm.trim() !== '';
+    return selectedTags.length > 0 || excludedTags.length > 0
+        || selectedPowers.length > 0 || selectedComplexities.length > 0
+        || searchTerm.trim() !== '';
 }
 
 function performSearch() {
@@ -47,6 +90,14 @@ function performSearch() {
 
     if (excludedTags.length > 0) {
         results = results.filter(m => !excludedTags.some(t => m.data.tags.includes(t)));
+    }
+
+    if (selectedPowers.length > 0) {
+        results = results.filter(m => selectedPowers.includes(Number(m.data.power)));
+    }
+
+    if (selectedComplexities.length > 0) {
+        results = results.filter(m => selectedComplexities.includes(Number(m.data.complexity)));
     }
 
     filteredMobs = results;
@@ -71,7 +122,8 @@ function renderGrid() {
             </div>
             <p class="grid-item-description">${escapeHtml(truncateDescription(mob.data.description))}</p>
             <div class="grid-item-tags">
-                ${mob.data.tags.map(tag => `<span class="mini-tag">${escapeHtml(tag)}</span>`).join('')}
+                ${mob.data.tags.slice(0, 3).map(tag => `<span class="mini-tag">${escapeHtml(tag)}</span>`).join('')}
+                ${mob.data.tags.length > 3 ? `<span class="mini-tag">+${mob.data.tags.length - 3}</span>` : ''}
             </div>
         </div>
     `).join('');
@@ -81,6 +133,12 @@ function renderActiveFiltersSummary() {
     if (!hasActiveFilters()) return '';
 
     const chips = [];
+    selectedPowers.forEach(p => {
+        chips.push(`<span class="filter-chip power-chip">Power: ${p}<button class="chip-remove" data-toggle-power="${p}">&times;</button></span>`);
+    });
+    selectedComplexities.forEach(c => {
+        chips.push(`<span class="filter-chip complexity-chip">Complexity: ${c}<button class="chip-remove" data-toggle-complexity="${c}">&times;</button></span>`);
+    });
     selectedTags.forEach(t => {
         chips.push(`<span class="filter-chip tag-chip">${escapeHtml(t)}<button class="chip-remove" data-toggle-tag="${escapeHtml(t)}">&times;</button></span>`);
     });
@@ -97,26 +155,23 @@ function renderActiveFiltersSummary() {
 export function render(world) {
     currentWorld = world;
     searchTerm = '';
-    selectedTags = [];
-    excludedTags = [];
+    selectedTags.length = 0;
+    excludedTags.length = 0;
+    selectedPowers.length = 0;
+    selectedComplexities.length = 0;
     allMobs = getAllMobs(world);
     allTags = getAllTags(world);
     filteredMobs = allMobs;
 
     const worldName = getWorldName(world);
 
-    const tagButtons = allTags.map(tag =>
-        `<button class="filter-tag ${tagStateClass(tag)}" data-tag="${escapeHtml(tag)}" title="Click to include, again to exclude">
-            ${escapeHtml(tag)}${tagAffix(tag)}
-        </button>`
-    ).join('');
-
     return `
     ${renderNavbar()}
     <div class="ability-browser">
         <div class="browser-header">
-            <h1>${escapeHtml(worldName)} \u2014 Mob Database</h1>
+            <h1>${escapeHtml(worldName)} Mob Database</h1>
             <p class="subtitle">Browse and search through ${allMobs.length} creatures</p>
+            ${renderHowToUseButton('mob')}
         </div>
         <div class="browser-layout">
             <div class="main-panel">
@@ -125,23 +180,19 @@ export function render(world) {
                         id="search-input" value="${escapeHtml(searchTerm)}" />
                 </div>
 
-                ${hasActiveFilters() ? `
                 <div class="filters-container">
+                    ${powerFilter.renderGroup()}
+                    ${complexityFilter.renderGroup()}
+                    ${hasActiveFilters() ? `
                     <button class="clear-all-filters" id="clear-all-filters">
                         <svg class="clear-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                             <path d="M6 18L18 6M6 6l12 12" stroke-linecap="round" stroke-linejoin="round"/>
                         </svg>
                         Clear All
-                    </button>
-                </div>` : ''}
-
-                <div class="filter-section">
-                    <div class="filter-header">
-                        <span>Filter by Tags</span>
-                        ${selectedTags.length > 0 || excludedTags.length > 0 ? '<button class="clear-filters" id="clear-tags">Clear Tags</button>' : ''}
-                    </div>
-                    <div class="tag-filters">${tagButtons}</div>
+                    </button>` : ''}
                 </div>
+
+                ${tagFilter.renderTrigger()}
 
                 ${renderActiveFiltersSummary()}
 
@@ -177,6 +228,10 @@ export function render(world) {
 
 function refreshGrid() {
     performSearch();
+    tagFilter.refresh();
+    powerFilter.refresh();
+    complexityFilter.refresh();
+    syncClearAllButton(hasActiveFilters(), clearAllFilters);
     const grid = document.getElementById('mobs-grid');
     if (grid) grid.innerHTML = renderGrid();
     attachGridEvents();
@@ -221,65 +276,37 @@ function attachChipEvents() {
             removeTag(btn.dataset.toggleTag);
         });
     });
-}
-
-// Off -> include -> exclude -> off, so one control covers both filter senses.
-function toggleTag(tag) {
-    const inc = selectedTags.indexOf(tag);
-    const exc = excludedTags.indexOf(tag);
-
-    if (inc !== -1) {
-        selectedTags.splice(inc, 1);
-        excludedTags.push(tag);
-    } else if (exc !== -1) {
-        excludedTags.splice(exc, 1);
-    } else {
-        selectedTags.push(tag);
-    }
-
-    refreshGrid();
-    updateTagButtons();
+    document.querySelectorAll('.chip-remove[data-toggle-power]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            powerFilter.toggle(Number(btn.dataset.togglePower));
+        });
+    });
+    document.querySelectorAll('.chip-remove[data-toggle-complexity]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            complexityFilter.toggle(Number(btn.dataset.toggleComplexity));
+        });
+    });
 }
 
 // The chip's x means "drop this filter", not "advance it to the next state".
 function removeTag(tag) {
-    selectedTags = selectedTags.filter(t => t !== tag);
-    excludedTags = excludedTags.filter(t => t !== tag);
+    const inc = selectedTags.indexOf(tag);
+    if (inc !== -1) selectedTags.splice(inc, 1);
+    const exc = excludedTags.indexOf(tag);
+    if (exc !== -1) excludedTags.splice(exc, 1);
     refreshGrid();
-    updateTagButtons();
 }
 
 function clearAllFilters() {
-    selectedTags = [];
-    excludedTags = [];
+    tagFilter.clear();
+    powerFilter.clear();
+    complexityFilter.clear();
     searchTerm = '';
     const input = document.getElementById('search-input');
     if (input) input.value = '';
     refreshGrid();
-    updateTagButtons();
-}
-
-function tagStateClass(tag) {
-    if (selectedTags.includes(tag)) return 'active';
-    if (excludedTags.includes(tag)) return 'excluded';
-    return '';
-}
-
-function tagAffix(tag) {
-    if (selectedTags.includes(tag)) return '<span class="tag-close">&times;</span>';
-    if (excludedTags.includes(tag)) return '<span class="tag-close">&minus;</span>';
-    return '';
-}
-
-function updateTagButtons() {
-    document.querySelectorAll('.filter-tag[data-tag]').forEach(btn => {
-        const tag = btn.dataset.tag;
-        btn.className = `filter-tag ${tagStateClass(tag)}`.trim();
-        const affix = tagAffix(tag);
-        const existing = btn.querySelector('.tag-close');
-        if (existing) existing.remove();
-        if (affix) btn.insertAdjacentHTML('beforeend', affix);
-    });
 }
 
 function escapeHtmlSafe(str) {
@@ -293,6 +320,7 @@ function openModal(mob) {
     const overlay = document.getElementById('mob-modal-overlay');
     const body = document.getElementById('mob-modal-body');
     overlay.style.display = 'flex';
+    overlay.querySelector('.modal-content').scrollTop = 0;
     body.innerHTML = renderCardActionButtons('mob') + renderMobCard(mob, currentWorld);
 
     // Attach save button
@@ -317,6 +345,7 @@ function openExtraInfo(mob) {
     const overlay = document.getElementById('extra-info-overlay');
     const body = document.getElementById('extra-info-body');
     overlay.style.display = 'flex';
+    overlay.querySelector('.modal-content').scrollTop = 0;
     body.innerHTML = `
         <div class="extra-info-modal">
             <div class="extra-info-header">
@@ -336,7 +365,10 @@ function closeExtraInfo() {
 export function init(world) {
     currentWorld = world;
     searchTerm = '';
-    selectedTags = [];
+    selectedTags.length = 0;
+    excludedTags.length = 0;
+    selectedPowers.length = 0;
+    selectedComplexities.length = 0;
     allMobs = getAllMobs(world);
     allTags = getAllTags(world);
     filteredMobs = allMobs;
@@ -350,20 +382,14 @@ export function init(world) {
         });
     }
 
-    document.querySelectorAll('.filter-tag[data-tag]').forEach(btn => {
-        btn.addEventListener('click', () => toggleTag(btn.dataset.tag));
-    });
+    const root = document.getElementById('app') || document;
+    attachHowToUse(root);
+    tagFilter.init(root);
+    powerFilter.init(root);
+    complexityFilter.init(root);
 
     const clearAllBtn = document.getElementById('clear-all-filters');
     if (clearAllBtn) clearAllBtn.addEventListener('click', clearAllFilters);
-
-    const clearTagsBtn = document.getElementById('clear-tags');
-    if (clearTagsBtn) clearTagsBtn.addEventListener('click', () => {
-        selectedTags = [];
-        excludedTags = [];
-        refreshGrid();
-        updateTagButtons();
-    });
 
     attachGridEvents();
     attachChipEvents();

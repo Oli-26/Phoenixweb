@@ -13,6 +13,56 @@ const MOB_FOLDERS_KEY = 'phoenixMobFolders';
 const ABILITY_FOLDER_MAP_KEY = 'phoenixAbilityFolderMap';
 const MOB_FOLDER_MAP_KEY = 'phoenixMobFolderMap';
 
+// Every write goes through here so there is exactly one place that notices a
+// change (the account sync listens for it) and one place that copes with a full
+// browser store.
+const listeners = new Set();
+let storageFull = false;
+
+export function onLibraryChange(fn) {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+}
+
+export function isStorageFull() {
+    return storageFull;
+}
+
+function notify() {
+    for (const fn of listeners) {
+        try {
+            fn();
+        } catch {
+            // A listener must never be able to break a save.
+        }
+    }
+}
+
+// `value` is already-serialised JSON, matching what the callers had inline.
+function write(key, value) {
+    try {
+        localStorage.setItem(key, value);
+        storageFull = false;
+    } catch (err) {
+        // Quota, or storage disabled entirely. The card is not lost if the
+        // account sync has it, so tell the app rather than throwing into a
+        // click handler that has no way to recover.
+        storageFull = err?.name === 'QuotaExceededError' || err?.code === 22;
+        console.warn('Could not write to local storage:', err?.message || err);
+        window.dispatchEvent(new CustomEvent('phoenix-storage-error', { detail: { full: storageFull } }));
+    }
+    notify();
+}
+
+function remove(key) {
+    try {
+        localStorage.removeItem(key);
+    } catch {
+        // Nothing useful to do; the in-memory state is already updated.
+    }
+    notify();
+}
+
 // --- Abilities ---
 
 export function getSavedAbilityIds() {
@@ -29,7 +79,7 @@ export function addAbility(abilityId) {
     const savedIds = getSavedAbilityIds();
     if (!savedIds.includes(abilityId)) {
         savedIds.push(abilityId);
-        localStorage.setItem(ABILITY_KEY, JSON.stringify(savedIds));
+        write(ABILITY_KEY, JSON.stringify(savedIds));
     }
 }
 
@@ -38,7 +88,7 @@ export function removeAbility(abilityId) {
     const index = savedIds.indexOf(abilityId);
     if (index !== -1) {
         savedIds.splice(index, 1);
-        localStorage.setItem(ABILITY_KEY, JSON.stringify(savedIds));
+        write(ABILITY_KEY, JSON.stringify(savedIds));
     }
     setAbilityFolder(abilityId, null);
 }
@@ -48,10 +98,10 @@ export function isAbilitySaved(abilityId) {
 }
 
 export function clearAllAbilities() {
-    localStorage.removeItem(ABILITY_KEY);
-    localStorage.removeItem(ABILITY_FAV_KEY);
-    localStorage.removeItem(CUSTOM_ABILITY_KEY);
-    localStorage.removeItem(ABILITY_FOLDER_MAP_KEY);
+    remove(ABILITY_KEY);
+    remove(ABILITY_FAV_KEY);
+    remove(CUSTOM_ABILITY_KEY);
+    remove(ABILITY_FOLDER_MAP_KEY);
 }
 
 // --- Mobs ---
@@ -70,14 +120,14 @@ export function addMob(mobId, world) {
     const entries = getSavedMobEntries();
     if (!entries.find(e => e.id === mobId)) {
         entries.push({ id: mobId, world });
-        localStorage.setItem(MOB_KEY, JSON.stringify(entries));
+        write(MOB_KEY, JSON.stringify(entries));
     }
 }
 
 export function removeMob(mobId) {
     let entries = getSavedMobEntries();
     entries = entries.filter(e => e.id !== mobId);
-    localStorage.setItem(MOB_KEY, JSON.stringify(entries));
+    write(MOB_KEY, JSON.stringify(entries));
     setMobFolder(mobId, null);
 }
 
@@ -86,25 +136,50 @@ export function isMobSaved(mobId) {
 }
 
 export function clearAllMobs() {
-    localStorage.removeItem(MOB_KEY);
-    localStorage.removeItem(MOB_FAV_KEY);
-    localStorage.removeItem(CUSTOM_MOB_KEY);
-    localStorage.removeItem(MOB_FOLDER_MAP_KEY);
+    remove(MOB_KEY);
+    remove(MOB_FAV_KEY);
+    remove(CUSTOM_MOB_KEY);
+    remove(MOB_FOLDER_MAP_KEY);
 }
 
 // --- Clear everything ---
 
 export function clearAll() {
-    localStorage.removeItem(ABILITY_KEY);
-    localStorage.removeItem(MOB_KEY);
-    localStorage.removeItem(ABILITY_FAV_KEY);
-    localStorage.removeItem(MOB_FAV_KEY);
-    localStorage.removeItem(CUSTOM_ABILITY_KEY);
-    localStorage.removeItem(CUSTOM_MOB_KEY);
-    localStorage.removeItem(ABILITY_FOLDERS_KEY);
-    localStorage.removeItem(MOB_FOLDERS_KEY);
-    localStorage.removeItem(ABILITY_FOLDER_MAP_KEY);
-    localStorage.removeItem(MOB_FOLDER_MAP_KEY);
+    remove(ABILITY_KEY);
+    remove(MOB_KEY);
+    remove(ABILITY_FAV_KEY);
+    remove(MOB_FAV_KEY);
+    remove(CUSTOM_ABILITY_KEY);
+    remove(CUSTOM_MOB_KEY);
+    remove(ABILITY_FOLDERS_KEY);
+    remove(MOB_FOLDERS_KEY);
+    remove(ABILITY_FOLDER_MAP_KEY);
+    remove(MOB_FOLDER_MAP_KEY);
+}
+
+// Replace the organisation metadata wholesale with the account's copy. Used by
+// the sync when the server holds changes this device has not seen, since merging
+// would resurrect folders and favourites deleted on another device.
+export function replaceLibrarySnapshot(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return;
+
+    const savedAbilities = (snapshot.savedAbilities || []).map(safeId).filter(Boolean);
+    const savedMobs = (snapshot.savedMobs || [])
+        .map(entry => {
+            const id = entry && safeId(entry.id);
+            const world = entry && typeof entry.world === 'string' ? entry.world.slice(0, 60) : '';
+            return id && world ? { id, world } : null;
+        })
+        .filter(Boolean);
+
+    write(ABILITY_KEY, JSON.stringify(savedAbilities));
+    write(MOB_KEY, JSON.stringify(savedMobs));
+    write(ABILITY_FAV_KEY, JSON.stringify((snapshot.abilityFavorites || []).map(safeId).filter(Boolean)));
+    write(MOB_FAV_KEY, JSON.stringify((snapshot.mobFavorites || []).map(safeId).filter(Boolean)));
+    write(ABILITY_FOLDERS_KEY, JSON.stringify((snapshot.abilityFolders || []).map(sanitizeFolder).filter(Boolean)));
+    write(MOB_FOLDERS_KEY, JSON.stringify((snapshot.mobFolders || []).map(sanitizeFolder).filter(Boolean)));
+    write(ABILITY_FOLDER_MAP_KEY, JSON.stringify(sanitizeFolderMap(snapshot.abilityFolderMap)));
+    write(MOB_FOLDER_MAP_KEY, JSON.stringify(sanitizeFolderMap(snapshot.mobFolderMap)));
 }
 
 // --- Export / Import ---
@@ -149,7 +224,7 @@ export function importLibrary(jsonString) {
             existingAbilities.push(id);
         }
     }
-    localStorage.setItem(ABILITY_KEY, JSON.stringify(existingAbilities));
+    write(ABILITY_KEY, JSON.stringify(existingAbilities));
 
     const existingMobs = getSavedMobEntries();
     for (const entry of mobs) {
@@ -159,7 +234,7 @@ export function importLibrary(jsonString) {
             existingMobs.push({ id, world });
         }
     }
-    localStorage.setItem(MOB_KEY, JSON.stringify(existingMobs));
+    write(MOB_KEY, JSON.stringify(existingMobs));
 
     // Merge favorites
     const abilityFavs = data.abilityFavorites || [];
@@ -171,7 +246,7 @@ export function importLibrary(jsonString) {
                 existingAbilityFavs.push(id);
             }
         }
-        localStorage.setItem(ABILITY_FAV_KEY, JSON.stringify(existingAbilityFavs));
+        write(ABILITY_FAV_KEY, JSON.stringify(existingAbilityFavs));
     }
     if (Array.isArray(mobFavs)) {
         const existingMobFavs = getFavoriteMobIds();
@@ -180,7 +255,7 @@ export function importLibrary(jsonString) {
                 existingMobFavs.push(id);
             }
         }
-        localStorage.setItem(MOB_FAV_KEY, JSON.stringify(existingMobFavs));
+        write(MOB_FAV_KEY, JSON.stringify(existingMobFavs));
     }
 
     // Merge custom abilities
@@ -193,7 +268,7 @@ export function importLibrary(jsonString) {
                 existing.push(ability);
             }
         }
-        localStorage.setItem(CUSTOM_ABILITY_KEY, JSON.stringify(existing));
+        write(CUSTOM_ABILITY_KEY, JSON.stringify(existing));
     }
 
     // Merge custom mobs
@@ -206,7 +281,7 @@ export function importLibrary(jsonString) {
                 existing.push(mob);
             }
         }
-        localStorage.setItem(CUSTOM_MOB_KEY, JSON.stringify(existing));
+        write(CUSTOM_MOB_KEY, JSON.stringify(existing));
     }
 
     // Merge folders
@@ -218,7 +293,7 @@ export function importLibrary(jsonString) {
                 existing.push(f);
             }
         }
-        localStorage.setItem(ABILITY_FOLDERS_KEY, JSON.stringify(existing));
+        write(ABILITY_FOLDERS_KEY, JSON.stringify(existing));
     }
     if (Array.isArray(data.mobFolders)) {
         const existing = getMobFolders();
@@ -228,17 +303,17 @@ export function importLibrary(jsonString) {
                 existing.push(f);
             }
         }
-        localStorage.setItem(MOB_FOLDERS_KEY, JSON.stringify(existing));
+        write(MOB_FOLDERS_KEY, JSON.stringify(existing));
     }
     if (data.abilityFolderMap && typeof data.abilityFolderMap === 'object') {
         const map = getAbilityFolderMap();
         Object.assign(map, sanitizeFolderMap(data.abilityFolderMap));
-        localStorage.setItem(ABILITY_FOLDER_MAP_KEY, JSON.stringify(map));
+        write(ABILITY_FOLDER_MAP_KEY, JSON.stringify(map));
     }
     if (data.mobFolderMap && typeof data.mobFolderMap === 'object') {
         const map = getMobFolderMap();
         Object.assign(map, sanitizeFolderMap(data.mobFolderMap));
-        localStorage.setItem(MOB_FOLDER_MAP_KEY, JSON.stringify(map));
+        write(MOB_FOLDER_MAP_KEY, JSON.stringify(map));
     }
 
     return { abilitiesAdded: abilities.length, mobsAdded: mobs.length };
@@ -264,7 +339,7 @@ export function toggleAbilityFavorite(id) {
     } else {
         favs.push(id);
     }
-    localStorage.setItem(ABILITY_FAV_KEY, JSON.stringify(favs));
+    write(ABILITY_FAV_KEY, JSON.stringify(favs));
 }
 
 export function isAbilityFavorited(id) {
@@ -291,7 +366,7 @@ export function toggleMobFavorite(id) {
     } else {
         favs.push(id);
     }
-    localStorage.setItem(MOB_FAV_KEY, JSON.stringify(favs));
+    write(MOB_FAV_KEY, JSON.stringify(favs));
 }
 
 export function isMobFavorited(id) {
@@ -320,15 +395,15 @@ export function saveCustomAbility(input) {
     } else {
         items.push(ability);
     }
-    localStorage.setItem(CUSTOM_ABILITY_KEY, JSON.stringify(items));
+    write(CUSTOM_ABILITY_KEY, JSON.stringify(items));
 }
 
 export function deleteCustomAbility(id) {
     const items = getCustomAbilities().filter(a => a.id !== id);
-    localStorage.setItem(CUSTOM_ABILITY_KEY, JSON.stringify(items));
+    write(CUSTOM_ABILITY_KEY, JSON.stringify(items));
     // Also clean up favorites
     const favs = getFavoriteAbilityIds().filter(f => f !== id);
-    localStorage.setItem(ABILITY_FAV_KEY, JSON.stringify(favs));
+    write(ABILITY_FAV_KEY, JSON.stringify(favs));
 }
 
 export function isCustomAbility(id) {
@@ -357,17 +432,17 @@ export function saveCustomMob(input) {
     } else {
         items.push(mob);
     }
-    localStorage.setItem(CUSTOM_MOB_KEY, JSON.stringify(items));
+    write(CUSTOM_MOB_KEY, JSON.stringify(items));
 }
 
 export function deleteCustomMob(id) {
     const items = getCustomMobs().filter(m => m.id !== id);
-    localStorage.setItem(CUSTOM_MOB_KEY, JSON.stringify(items));
+    write(CUSTOM_MOB_KEY, JSON.stringify(items));
     // Also clean up favorites and mob entries
     const favs = getFavoriteMobIds().filter(f => f !== id);
-    localStorage.setItem(MOB_FAV_KEY, JSON.stringify(favs));
+    write(MOB_FAV_KEY, JSON.stringify(favs));
     let entries = getSavedMobEntries().filter(e => e.id !== id);
-    localStorage.setItem(MOB_KEY, JSON.stringify(entries));
+    write(MOB_KEY, JSON.stringify(entries));
 }
 
 export function isCustomMob(id) {
@@ -400,7 +475,7 @@ export function createAbilityFolder(name, tint) {
     const folders = getAbilityFolders();
     const folder = { id: crypto.randomUUID(), name: name.trim(), tint: tint || nextTint(folders) };
     folders.push(folder);
-    localStorage.setItem(ABILITY_FOLDERS_KEY, JSON.stringify(folders));
+    write(ABILITY_FOLDERS_KEY, JSON.stringify(folders));
     return folder;
 }
 
@@ -410,13 +485,13 @@ export function renameAbilityFolder(id, name, tint) {
     if (folder) {
         if (name !== undefined) folder.name = name.trim();
         if (tint !== undefined) folder.tint = tint;
-        localStorage.setItem(ABILITY_FOLDERS_KEY, JSON.stringify(folders));
+        write(ABILITY_FOLDERS_KEY, JSON.stringify(folders));
     }
 }
 
 export function deleteAbilityFolder(id) {
     const folders = getAbilityFolders().filter(f => f.id !== id);
-    localStorage.setItem(ABILITY_FOLDERS_KEY, JSON.stringify(folders));
+    write(ABILITY_FOLDERS_KEY, JSON.stringify(folders));
     const map = getAbilityFolderMap();
     let changed = false;
     for (const aid of Object.keys(map)) {
@@ -425,7 +500,7 @@ export function deleteAbilityFolder(id) {
             changed = true;
         }
     }
-    if (changed) localStorage.setItem(ABILITY_FOLDER_MAP_KEY, JSON.stringify(map));
+    if (changed) write(ABILITY_FOLDER_MAP_KEY, JSON.stringify(map));
 }
 
 export function getAbilityFolderMap() {
@@ -439,7 +514,7 @@ export function setAbilityFolder(abilityId, folderId) {
     } else {
         delete map[abilityId];
     }
-    localStorage.setItem(ABILITY_FOLDER_MAP_KEY, JSON.stringify(map));
+    write(ABILITY_FOLDER_MAP_KEY, JSON.stringify(map));
 }
 
 export function getAbilityFolderId(abilityId) {
@@ -457,7 +532,7 @@ export function createMobFolder(name, tint) {
     const folders = getMobFolders();
     const folder = { id: crypto.randomUUID(), name: name.trim(), tint: tint || nextTint(folders) };
     folders.push(folder);
-    localStorage.setItem(MOB_FOLDERS_KEY, JSON.stringify(folders));
+    write(MOB_FOLDERS_KEY, JSON.stringify(folders));
     return folder;
 }
 
@@ -467,13 +542,13 @@ export function renameMobFolder(id, name, tint) {
     if (folder) {
         if (name !== undefined) folder.name = name.trim();
         if (tint !== undefined) folder.tint = tint;
-        localStorage.setItem(MOB_FOLDERS_KEY, JSON.stringify(folders));
+        write(MOB_FOLDERS_KEY, JSON.stringify(folders));
     }
 }
 
 export function deleteMobFolder(id) {
     const folders = getMobFolders().filter(f => f.id !== id);
-    localStorage.setItem(MOB_FOLDERS_KEY, JSON.stringify(folders));
+    write(MOB_FOLDERS_KEY, JSON.stringify(folders));
     const map = getMobFolderMap();
     let changed = false;
     for (const mid of Object.keys(map)) {
@@ -482,7 +557,7 @@ export function deleteMobFolder(id) {
             changed = true;
         }
     }
-    if (changed) localStorage.setItem(MOB_FOLDER_MAP_KEY, JSON.stringify(map));
+    if (changed) write(MOB_FOLDER_MAP_KEY, JSON.stringify(map));
 }
 
 export function getMobFolderMap() {
@@ -496,7 +571,7 @@ export function setMobFolder(mobId, folderId) {
     } else {
         delete map[mobId];
     }
-    localStorage.setItem(MOB_FOLDER_MAP_KEY, JSON.stringify(map));
+    write(MOB_FOLDER_MAP_KEY, JSON.stringify(map));
 }
 
 export function getMobFolderId(mobId) {

@@ -5,3 +5,7 @@ export const SUPABASE_URL = 'https://urfhvwzdvpfjgpmcdwrs.supabase.co';
 export const SUPABASE_ANON_KEY = 'sb_publishable_kBcdI7sKE8m7HFJzWWZl-Q_ztRwVEjT';
 
 export const AUTH_POPUP_PATH = 'auth.html';
+
+// Wix site(s) allowed to sign members in to Phoenix (see wix/README.md): exact
+// origins, scheme included, no trailing slash. Empty turns Wix sign-in off.
+export const WIX_SITE_ORIGINS = ['https://www.phoenixroleplays.com'];

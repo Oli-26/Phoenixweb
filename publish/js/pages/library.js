@@ -14,9 +14,9 @@ import {
     getMobFolderId, setMobFolder
 } from '../services/storage-service.js';
 import { renderNavbar } from '../components/navbar.js';
-import { renderAbilityCard, attachAbilityCardEvents, scaleAbilityPages } from '../components/ability-card.js';
+import { renderAbilityCard, attachAbilityCardEvents } from '../components/ability-card.js';
 import { renderMobCard, attachMobCardEvents } from '../components/mob-card.js';
-import { renderCardActionButtons, attachCardActionEvents } from '../components/card-actions.js';
+import { renderCardActionButtons, attachCardActionEvents, printBlock, printCards } from '../components/card-actions.js';
 import { renderAbilityEditModal, showAbilityEditModal } from '../components/ability-edit-modal.js';
 import { renderMobEditModal, showMobEditModal } from '../components/mob-edit-modal.js';
 import { renderMarkdown, markdownToPlain } from '../utils/markdown.js';
@@ -24,6 +24,8 @@ import {
     isPublishingAvailable, getPublishState, loadMyDesigns,
     publishAbility, publishMob, unpublish
 } from '../services/design-service.js';
+import { openVersionHistory } from '../components/version-history-modal.js';
+import { track } from '../services/telemetry.js';
 
 let savedAbilities = [];
 let savedMobsByWorld = {};
@@ -31,6 +33,7 @@ let totalMobCount = 0;
 let abilityGroups = [];
 let mobGroups = [];
 let isModalOpen = false;
+let syncRefreshPending = false;
 let printMode = false;
 let printSelected = new Set(); // stores 'ability:id' or 'mob:id:world'
 let activeKey = 'all';      // 'all' | 'favorites' | 'custom' | 'a-folder:<id>' | 'a-unfiled' | 'm-folder:<id>' | 'm-world:<key>'
@@ -228,9 +231,9 @@ function renderMobLibCard(mob, world) {
             ${fav ? '<span class="lib-fav"><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" stroke="none"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></span>' : ''}
         </div>
         <div class="lib-mob-stats">
-            <div class="lib-mob-stat"><span class="lib-mob-stat-label">HP</span><span class="lib-mob-stat-val">${escapeHtml(d.health) || '—'}</span></div>
-            <div class="lib-mob-stat"><span class="lib-mob-stat-label">Focus</span><span class="lib-mob-stat-val">${escapeHtml(d.focus) || '—'}</span></div>
-            <div class="lib-mob-stat"><span class="lib-mob-stat-label">DEF</span><span class="lib-mob-stat-val">${escapeHtml(d.stats?.def) || '—'}</span></div>
+            <div class="lib-mob-stat"><span class="lib-mob-stat-label">HP</span><span class="lib-mob-stat-val">${escapeHtml(d.health) || 'N/A'}</span></div>
+            <div class="lib-mob-stat"><span class="lib-mob-stat-label">Focus</span><span class="lib-mob-stat-val">${escapeHtml(d.focus) || 'N/A'}</span></div>
+            <div class="lib-mob-stat"><span class="lib-mob-stat-label">DEF</span><span class="lib-mob-stat-val">${escapeHtml(d.stats?.def) || 'N/A'}</span></div>
         </div>
         ${(d.power || d.complexity) ? `
         <div class="lib-meters">
@@ -433,6 +436,15 @@ function renderPrintToolbar() {
     </div>`;
 }
 
+// Says where the library actually lives, because "it is only in this browser"
+// is the single most surprising thing about it.
+function renderSyncState() {
+    if (!isPublishingAvailable()) {
+        return '<span class="lib-sync-off">Saved in this browser only. Sign in to keep it on every device.</span>';
+    }
+    return '<span class="lib-sync-on">Saved to your account</span>';
+}
+
 function renderLibHeader() {
     const segActive = (val) => segmentTab === val ? 'is-active' : '';
     return `
@@ -440,6 +452,7 @@ function renderLibHeader() {
         <div class="lib-header-left">
             <h1 class="lib-title">Library</h1>
             <span class="lib-stats">${savedAbilities.length} abilities · ${totalMobCount} mobs</span>
+            <span class="lib-sync" id="lib-sync">${renderSyncState()}</span>
         </div>
         <div class="lib-search">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -762,7 +775,7 @@ function renderMainPane() {
                 <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
             </div>
             <p class="lib-empty-text">${searchQuery ? 'No matches' : 'No items here yet'}</p>
-            <p class="lib-empty-sub">${searchQuery ? `Nothing in your library matches "${escapeHtml(searchQuery)}".` : 'Save items from the Browser, or move existing items into this folder.'}</p>
+            <p class="lib-empty-sub">${searchQuery ? `Nothing in your library matches "${escapeHtml(searchQuery)}".` : 'Save items from Abilities, or move existing items into this folder.'}</p>
         </div>`;
     } else {
         let cards = '';
@@ -773,6 +786,8 @@ function renderMainPane() {
 
     return mainHead + body;
 }
+
+let syncListenerBound = false;
 
 function refreshPage() {
     const app = document.getElementById('app');
@@ -836,42 +851,23 @@ function refreshGridsOnly() {
 
 
 function executePrint() {
-    const container = document.getElementById('print-container');
-    container.innerHTML = '';
+    const blocks = [];
 
-    // Render selected ability cards
     for (const ability of savedAbilities) {
         if (printSelected.has(`ability:${ability.id}`)) {
-            const wrapper = document.createElement('div');
-            wrapper.className = 'print-card-block';
-            wrapper.innerHTML = renderAbilityCard(ability);
-            container.appendChild(wrapper);
+            blocks.push(printBlock(renderAbilityCard(ability)));
         }
     }
 
-    // Render selected mob cards
     for (const group of mobGroups) {
         for (const entry of group.mobs) {
             if (printSelected.has(`mob:${entry.mob.id}:${entry.world}`)) {
-                const wrapper = document.createElement('div');
-                wrapper.className = 'print-card-block';
-                wrapper.innerHTML = renderMobCard(entry.mob, entry.world);
-                container.appendChild(wrapper);
+                blocks.push(printBlock(renderMobCard(entry.mob, entry.world)));
             }
         }
     }
 
-    document.body.classList.add('printing-cards');
-
-    // Scale ability pages in print container and then print
-    requestAnimationFrame(() => {
-        scaleAbilityPages();
-        requestAnimationFrame(() => {
-            window.print();
-            document.body.classList.remove('printing-cards');
-            container.innerHTML = '';
-        });
-    });
+    printCards(blocks);
 }
 
 
@@ -890,13 +886,25 @@ function renderPublishButton(id, type) {
         rejected: 'Rejected'
     }[status] || 'Publish';
 
-    const reason = status === 'rejected' && state.moderation_reason
-        ? `<span class="modal-publish-reason">${escapeHtml(state.moderation_reason)}</span>`
+    // A queued edit sits behind an already-approved design: the public card is
+    // still the old one, so say that rather than showing a bare "Published".
+    const staged = published && state.pendingVersion
+        ? '<span class="modal-publish-note">Your edit is awaiting review. The approved version stays public until then.</span>'
+        : '';
+
+    const rejectionReason = state?.lastRejection?.reason || (status === 'rejected' ? state.moderation_reason : null);
+    const reason = rejectionReason
+        ? `<span class="modal-publish-reason">${escapeHtml(rejectionReason)}</span>`
+        : '';
+
+    const history = state
+        ? `<button class="modal-action-btn history-btn" data-history-design="${escapeHtml(state.id)}"
+            data-history-live="${escapeHtml(state.live_version_id || '')}">Version history</button>`
         : '';
 
     return `<button class="modal-action-btn publish-btn${published ? ' is-published' : ''}" data-publish-id="${id}" data-publish-type="${type}">
-        ${label}${published ? ' \u2014 click to unpublish' : ''}
-    </button>${reason}`;
+        ${label}${published ? ' (click to unpublish)' : ''}
+    </button>${history}${staged}${reason}`;
 }
 
 function renderModalActionButtons(id, type, world) {
@@ -969,7 +977,11 @@ function publishErrorMessage(err) {
     const raw = err?.message || '';
 
     if (raw.includes('Publish limit reached')) {
-        return 'You have published 10 designs today, which is the daily limit. Try again tomorrow.';
+        return raw.replace(/^.*Publish limit reached/, 'Publish limit reached')
+            .replace(/\s*$/, '') + ' Edits count towards it too.';
+    }
+    if (raw.includes('Publishing is paused')) {
+        return 'Publishing is paused right now. Try again later.';
     }
     if (raw.includes('cannot publish designs')) {
         return 'This account is not allowed to publish designs. Get in touch if you think that is wrong.';
@@ -983,7 +995,22 @@ function publishErrorMessage(err) {
     return 'Could not publish: ' + raw;
 }
 
+function bindHistoryButton(container) {
+    const historyBtn = container.querySelector('.history-btn');
+    if (!historyBtn) return;
+
+    historyBtn.addEventListener('click', () => {
+        openVersionHistory(
+            historyBtn.dataset.historyDesign,
+            historyBtn.dataset.historyLive || null,
+            () => alert('Restored. It is queued for review as a new version.')
+        );
+    });
+}
+
 function bindPublishButton(container, itemData, world) {
+    bindHistoryButton(container);
+
     const publishBtn = container.querySelector('.publish-btn');
     if (!publishBtn || publishBtn.disabled) return;
 
@@ -1004,11 +1031,14 @@ function bindPublishButton(container, itemData, world) {
             } else {
                 await publishMob(itemData, world);
             }
+            track('design.publish', { kind, unpublish: published });
             publishBtn.outerHTML = renderPublishButton(id, kind);
             bindPublishButton(container, itemData, world);
 
             const next = getPublishState(kind, id);
-            if (next && next.visibility === 'public' && next.moderation_status === 'pending') {
+            if (next && next.visibility === 'public' && next.pendingVersion) {
+                alert('Submitted. The published version stays up until a moderator reviews the edit.');
+            } else if (next && next.visibility === 'public' && next.moderation_status === 'pending') {
                 alert('Submitted. It goes public once a moderator approves it.');
             }
         } catch (err) {
@@ -1138,6 +1168,7 @@ function openAbilityModal(ability) {
     const overlay = document.getElementById('library-modal-overlay');
     const body = document.getElementById('library-modal-body');
     overlay.style.display = 'flex';
+    overlay.querySelector('.modal-content').scrollTop = 0;
     body.innerHTML = renderModalActionButtons(ability.id, 'ability') + renderCardActionButtons('ability') + renderAbilityCard(ability);
     attachAbilityCardEvents(ability, () => {
         loadSavedAbilities();
@@ -1160,6 +1191,7 @@ function openMobModal(mob, world) {
     const overlay = document.getElementById('library-modal-overlay');
     const body = document.getElementById('library-modal-body');
     overlay.style.display = 'flex';
+    overlay.querySelector('.modal-content').scrollTop = 0;
     body.innerHTML = renderModalActionButtons(mob.id, 'mob', world) + renderCardActionButtons('mob') + renderMobCard(mob, world);
     attachModalActionEvents(body, mob, world);
     attachCardActionEvents(body, 'mob', mob, world);
@@ -1181,6 +1213,7 @@ function openLibExtraInfo(title, extraInfo) {
     const overlay = document.getElementById('lib-extra-info-overlay');
     const body = document.getElementById('lib-extra-info-body');
     overlay.style.display = 'flex';
+    overlay.querySelector('.modal-content').scrollTop = 0;
     body.innerHTML = `
         <div class="extra-info-modal">
             <div class="extra-info-header">
@@ -1200,6 +1233,10 @@ function closeLibExtraInfo() {
 function closeModal() {
     isModalOpen = false;
     document.getElementById('library-modal-overlay').style.display = 'none';
+    if (syncRefreshPending) {
+        syncRefreshPending = false;
+        refreshPage();
+    }
 }
 
 let draggingItemType = null; // 'ability' | 'mob'
@@ -1795,6 +1832,7 @@ export function init() {
             a.download = `phoenix-library-${new Date().toISOString().slice(0, 10)}.json`;
             a.click();
             URL.revokeObjectURL(url);
+            track('library.export');
         });
     }
 
@@ -1808,6 +1846,9 @@ export function init() {
             reader.onload = (event) => {
                 try {
                     const result = importLibrary(event.target.result);
+                    track('library.import', {
+                        abilities: result.abilitiesAdded, mobs: result.mobsAdded
+                    });
                     refreshPage();
                     alert(`Library imported successfully! (${result.abilitiesAdded} abilities, ${result.mobsAdded} mobs)`);
                 } catch (err) {
@@ -1821,6 +1862,19 @@ export function init() {
 
     // Publish state is only needed for the button label; failure must not break the page.
     loadMyDesigns().catch(err => console.warn('Publish state unavailable:', err.message));
+
+    // A sync that pulls cards from another device has to show up without a
+    // manual reload; the listener is registered once for the app's lifetime.
+    if (!syncListenerBound) {
+        syncListenerBound = true;
+        window.addEventListener('phoenix-library-synced', () => {
+            if (!location.hash.startsWith('#/library')) return;
+            // Re-rendering the page destroys the open card, so a sync that lands
+            // mid-read waits until the modal is closed.
+            if (isModalOpen) syncRefreshPending = true;
+            else refreshPage();
+        });
+    }
 
     attachLibChromeEvents();
     attachLibCardEvents();

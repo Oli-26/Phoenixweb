@@ -1,11 +1,15 @@
 import { signIn, signOut, onAuthChange, isConfigured, getUser } from '../services/auth-service.js';
-import { isAdmin, loadMyDesigns } from '../services/design-service.js';
+import { isModerator, loadMyDesigns } from '../services/design-service.js';
+import { openAccountData } from './account-modal.js';
+import { isEmbeddedInWix, isWixSession, onWixChange } from '../services/wix-sign-in.js';
+import { escapeHtml } from '../utils/sanitize.js';
 
 // The navbar is re-rendered on every route change, so both the auth
-// subscription and the admin lookup have to survive that without stacking up.
+// subscription and the staff lookup have to survive that without stacking up.
 let unsubscribeAuth = null;
-let adminCached = false;
-let adminLoadedFor = null;
+let unsubscribeWix = null;
+let staffCached = false;
+let staffLoadedFor = null;
 
 export function renderNavbar() {
     const hash = location.hash || '#/';
@@ -35,7 +39,7 @@ export function renderNavbar() {
                         <path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                         <path d="M9 22V12h6v10" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                     </svg>
-                    <span>Browser</span>
+                    <span>Abilities</span>
                 </a>
                 <div class="nav-dropdown">
                     <a href="#/barbarus" class="nav-link ${isMobActive ? 'active' : ''}">
@@ -71,44 +75,78 @@ export function renderNavbar() {
                     </svg>
                     <span>Community</span>
                 </a>
-                <a href="#/review" class="${linkClass('#/review')}" id="nav-review" ${adminCached ? '' : 'hidden'}>
+                <a href="#/review" class="${linkClass('#/review')}" id="nav-review" ${staffCached ? '' : 'hidden'}>
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor">
                         <path d="M9 11l3 3L22 4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                         <path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
                     </svg>
-                    <span>Review</span>
+                    <span>Admin</span>
                 </a>
             </div>
-            <div class="nav-account" id="nav-account"></div>
+            <div class="nav-account" id="nav-account">
+                <a href="#/privacy" class="nav-privacy-link">Privacy</a>
+            </div>
         </div>
     </nav>`;
 }
 
 function renderAccount(container, user) {
+    if (isEmbeddedInWix()) {
+        renderQuietAccount(container, user);
+        return;
+    }
     if (user) {
-        const name = user.user_metadata?.full_name || user.email || 'Account';
+        // Wix members without a verified email get a placeholder address; not worth showing.
+        const email = user.email?.endsWith('.invalid') ? '' : (user.email || '');
+        const name = user.user_metadata?.full_name || email || 'Account';
         container.innerHTML = `
-            <span class="nav-account-name" title="${user.email || ''}">${name}</span>
+            <span class="nav-account-name" title="${escapeHtml(email)}">${escapeHtml(name)}</span>
+            <a href="#/privacy" class="nav-privacy-link">Privacy</a>
+            <button class="nav-account-btn" id="nav-account-data">Your data</button>
             <button class="nav-account-btn" id="nav-signout">Sign out</button>`;
+        container.querySelector('#nav-account-data').addEventListener('click', () => openAccountData());
         container.querySelector('#nav-signout').addEventListener('click', () => signOut());
     } else {
-        container.innerHTML = `<button class="nav-account-btn" id="nav-signin">Sign in</button>`;
-        container.querySelector('#nav-signin').addEventListener('click', async (e) => {
-            const btn = e.currentTarget;
-            btn.disabled = true;
-            btn.textContent = 'Signing in…';
-            try {
-                await signIn();
-            } catch (err) {
-                btn.disabled = false;
-                btn.textContent = 'Sign in';
-                console.warn('Sign-in failed:', err.message);
-            }
-        });
+        // Named before the click, not after: signing in hands over a name and an
+        // email address, so the notice belongs next to the button that does it.
+        container.innerHTML = `
+            <a href="#/privacy" class="nav-privacy-link">Privacy</a>
+            <button class="nav-account-btn" id="nav-signin">Sign in</button>`;
+        bindSignIn(container.querySelector('#nav-signin'), signIn);
     }
 }
 
-// The admin links are a convenience only — RLS is what actually gates them.
+// Inside the Wix site its header does the logging in and out, so there is no
+// sign-in here and the rest steps back to small links. A Google session is not
+// tied to Wix and keeps its own sign out.
+function renderQuietAccount(container, user) {
+    const links = ['<a href="#/privacy" class="nav-privacy-link">Privacy</a>'];
+    if (user) links.push('<button class="nav-privacy-link nav-quiet-link" id="nav-account-data">Your data</button>');
+    if (user && !isWixSession()) links.push('<button class="nav-privacy-link nav-quiet-link" id="nav-signout">Sign out</button>');
+    container.innerHTML = links.join('');
+    container.querySelector('#nav-account-data')?.addEventListener('click', () => openAccountData());
+    container.querySelector('#nav-signout')?.addEventListener('click', () => signOut());
+}
+
+function bindSignIn(btn, start) {
+    const label = btn.textContent;
+    btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        btn.textContent = 'Signing in…';
+        try {
+            await start();
+        } catch (err) {
+            console.warn('Sign-in failed:', err.message);
+        }
+        // Success re-renders the whole account area; still here means it did not happen.
+        if (!getUser() && btn.isConnected) {
+            btn.disabled = false;
+            btn.textContent = label;
+        }
+    });
+}
+
+// The staff links are a convenience only; RLS is what actually gates them.
 async function refreshAdminLinks() {
     const links = ['nav-review']
         .map(id => document.getElementById(id))
@@ -117,25 +155,25 @@ async function refreshAdminLinks() {
 
     const userId = getUser()?.id ?? null;
     if (!userId) {
-        adminCached = false;
-        adminLoadedFor = null;
+        staffCached = false;
+        staffLoadedFor = null;
         links.forEach(link => { link.hidden = true; });
         return;
     }
 
     // Only hit the network when the account actually changed; navigating
     // between pages must not re-query on every render.
-    if (adminLoadedFor !== userId) {
+    if (staffLoadedFor !== userId) {
         try {
             await loadMyDesigns();
         } catch {
             return;
         }
-        adminCached = isAdmin();
-        adminLoadedFor = userId;
+        staffCached = isModerator();
+        staffLoadedFor = userId;
     }
 
-    links.forEach(link => { link.hidden = !adminCached; });
+    links.forEach(link => { link.hidden = !staffCached; });
 }
 
 function initAccount() {
@@ -149,6 +187,12 @@ function initAccount() {
         const el = document.getElementById('nav-account');
         if (el) renderAccount(el, user);
         refreshAdminLinks();
+    });
+
+    if (unsubscribeWix) unsubscribeWix();
+    unsubscribeWix = onWixChange(() => {
+        const el = document.getElementById('nav-account');
+        if (el) renderAccount(el, getUser());
     });
 }
 
@@ -164,34 +208,29 @@ export function initNavbar() {
         links.classList.toggle('open');
     });
 
-    // Mobile dropdown toggle (tap instead of hover)
-    const dropdown = links.querySelector('.nav-dropdown');
-    if (dropdown) {
-        const dropdownLink = dropdown.querySelector('.nav-link');
-        if (dropdownLink) {
-            dropdownLink.addEventListener('click', (e) => {
-                // Only handle as toggle on mobile
-                if (window.innerWidth <= 768) {
-                    e.preventDefault();
-                    dropdown.classList.toggle('open');
-                }
-            });
-        }
-    }
+    // Matches the nav's own breakpoint in css/app.css.
+    const isMobile = () => window.innerWidth <= 768;
 
-    // Close menu when a nav link is clicked (mobile)
-    links.querySelectorAll('a').forEach(link => {
-        link.addEventListener('click', () => {
-            hamburger.classList.remove('open');
-            links.classList.remove('open');
-        });
+    // On mobile the Mobs link is a submenu toggle, not a destination.
+    const dropdown = links.querySelector('.nav-dropdown');
+    const dropdownToggle = dropdown?.querySelector('.nav-link') || null;
+
+    dropdownToggle?.addEventListener('click', (e) => {
+        if (!isMobile()) return;
+        e.preventDefault();
+        dropdown.classList.toggle('open');
     });
 
-    // Close sub-dropdown links too
-    links.querySelectorAll('.nav-dropdown-content a').forEach(link => {
+    // Close the menu when a link is followed. The submenu toggle is deliberately
+    // excluded: it opened the submenu a moment ago, and closing the whole menu
+    // on the same tap is what made the worlds unreachable on a phone.
+    links.querySelectorAll('a').forEach(link => {
         link.addEventListener('click', () => {
-            const dd = links.querySelector('.nav-dropdown');
-            if (dd) dd.classList.remove('open');
+            if (link === dropdownToggle && isMobile()) return;
+
+            hamburger.classList.remove('open');
+            links.classList.remove('open');
+            dropdown?.classList.remove('open');
         });
     });
 }

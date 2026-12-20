@@ -5,9 +5,9 @@ import { renderMarkdown } from '../utils/markdown.js';
 function renderStatRow(label1, value1, label2, value2) {
     return `<tr>
         <td class="mob-stat-label">${label1}</td>
-        <td class="mob-stat-value">${escapeHtml(value1) || '\u2014'}</td>
+        <td class="mob-stat-value">${escapeHtml(value1) || 'N/A'}</td>
         <td class="mob-stat-label">${label2}</td>
-        <td class="mob-stat-value">${escapeHtml(value2) || '\u2014'}</td>
+        <td class="mob-stat-value">${escapeHtml(value2) || 'N/A'}</td>
     </tr>`;
 }
 
@@ -16,7 +16,7 @@ function renderSpecialtyCell(specialty) {
     return `<td colspan="2" class="mob-specialty-cell">
         <span class="mob-specialty-tree">\u2514</span>
         <span class="mob-specialty-name">${escapeHtml(specialty.name)}</span>
-        <span class="mob-specialty-value">${escapeHtml(specialty.value) || '\u2014'}</span>
+        <span class="mob-specialty-value">${escapeHtml(specialty.value) || 'N/A'}</span>
     </td>`;
 }
 
@@ -25,7 +25,7 @@ function renderSpecialtySubRow(specialty) {
         <td colspan="4" class="mob-specialty-cell">
             <span class="mob-specialty-tree">\u2514</span>
             <span class="mob-specialty-name">${escapeHtml(specialty.name)}</span>
-            <span class="mob-specialty-value">${escapeHtml(specialty.value) || '\u2014'}</span>
+            <span class="mob-specialty-value">${escapeHtml(specialty.value) || 'N/A'}</span>
         </td>
     </tr>`;
 }

@@ -3,12 +3,6 @@ import { hasLevel, getLevelDescription, getLevelCost, isPassive } from '../servi
 import { escapeHtml } from '../utils/sanitize.js';
 import { renderMarkdown } from '../utils/markdown.js';
 
-function getSubtitle(ability) {
-    const worldTags = ['Barbarus', 'Rifts and Rivets', 'The City', 'PHOENIX'];
-    const subtitle = ability.data.tags.find(t => worldTags.includes(t));
-    return subtitle || (ability.data.tags[0] || '');
-}
-
 function renderLevelSection(data, level) {
     const has = hasLevel(data, level);
     const desc = getLevelDescription(data, level);
@@ -63,7 +57,7 @@ export function renderAbilityCard(ability) {
             <div class="ability-page">
                 <div class="card-header">
                     <h2 class="ability-title">${escapeHtml(data.abilityName)}</h2>
-                    <div class="ability-subtitle">${escapeHtml(getSubtitle(ability))}</div>
+                    <div class="ability-subtitle">Phoenix</div>
                 </div>
                 <div class="card-content">
                     <div class="description-section">

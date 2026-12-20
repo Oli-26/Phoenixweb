@@ -8,16 +8,34 @@ import {
 } from '../services/design-service.js';
 import { isConfigured } from '../services/supabase-client.js';
 import { saveCustomAbility, saveCustomMob } from '../services/storage-service.js';
+import { track } from '../services/telemetry.js';
+import { createTagFilter } from '../components/tag-filter.js';
 
 let entries = [];
 let kindFilter = 'all';
 let sort = 'new';
 let searchTerm = '';
 let searchDebounceTimer = null;
-let selectedTags = [];
-let excludedTags = [];
-// Built from whatever is published, since community designs have no canonical tag list.
+// const: the tag filter holds these same arrays and mutates them in place.
+const selectedTags = [];
+const excludedTags = [];
+// Built from whatever is published, since community designs have no canonical
+// tag list. Kept as the full set for pruning; the filter is offered a narrower
+// list (see tagsForSection()).
 let availableTags = [];
+
+// Counts come from the results as they stand, so a tag that would return nothing
+// reads as 0 rather than looking like a live option.
+const tagFilter = createTagFilter({
+    name: 'community',
+    tags: () => tagsForSection(),
+    selected: selectedTags,
+    excluded: excludedTags,
+    results: () => visible(),
+    tagsOf: entry => tagsOf(entry),
+    onChange: () => refreshGrid(),
+    showChips: true
+});
 // Design row ids copied this session, so the button can report itself.
 const copied = new Set();
 let myVotes = new Set();
@@ -39,6 +57,24 @@ function truncate(text) {
 
 function tagsOf({ item }) {
     return item.data.tags || [];
+}
+
+// Only the tags that exist in the section on screen: with Abilities selected,
+// mob-only tags are not options, they are dead ends.
+//
+// An already-active tag stays listed even when the section has none of it:
+// switching to Abilities with a mob tag selected would otherwise leave a filter
+// applied with no way to see or clear it from the sheet.
+function tagsForSection() {
+    const seen = new Set();
+
+    for (const entry of entries) {
+        if (kindFilter !== 'all' && entry.kind !== kindFilter) continue;
+        for (const tag of tagsOf(entry)) seen.add(tag);
+    }
+    for (const tag of [...selectedTags, ...excludedTags]) seen.add(tag);
+
+    return [...seen].sort((a, b) => a.localeCompare(b));
 }
 
 function visible() {
@@ -99,13 +135,7 @@ export function render() {
                         </div>
                     </div>
                 </div>
-                <div class="filter-section" id="community-tag-section" style="display:none;">
-                    <div class="filter-header">
-                        <span>Filter by Tags</span>
-                        <button class="clear-filters" id="community-clear-tags" style="display:none;">Clear Tags</button>
-                    </div>
-                    <div class="tag-filters" id="community-tag-filters"></div>
-                </div>
+                <div id="community-tag-filter">${tagFilter.renderTrigger()}</div>
                 <div class="abilities-grid" id="community-grid">
                     <div class="no-results"><p>Loading…</p></div>
                 </div>
@@ -152,8 +182,8 @@ function renderGrid() {
             <div class="grid-item-header">
                 <h3>${escapeHtml(titleOf(entry))}</h3>
                 <div class="grid-item-stats">
-                    <span class="stat-pip power-pip" title="Power">${item.data.power}</span>
-                    <span class="stat-pip complexity-pip" title="Complexity">${item.data.complexity}</span>
+                    <span class="stat-pip power-pip" title="Power">${parseInt(item.data.power) || 0}</span>
+                    <span class="stat-pip complexity-pip" title="Complexity">${parseInt(item.data.complexity) || 0}</span>
                 </div>
             </div>
             <p class="grid-item-description">${escapeHtml(truncate(descriptionOf(entry)))}</p>
@@ -167,55 +197,9 @@ function renderGrid() {
     }).join('');
 }
 
-function tagStateClass(tag) {
-    if (selectedTags.includes(tag)) return 'active';
-    if (excludedTags.includes(tag)) return 'excluded';
-    return '';
-}
-
-function tagAffix(tag) {
-    if (selectedTags.includes(tag)) return '<span class="tag-close">&times;</span>';
-    if (excludedTags.includes(tag)) return '<span class="tag-close">&minus;</span>';
-    return '';
-}
-
-function renderTagFilters() {
-    const section = document.getElementById('community-tag-section');
-    const container = document.getElementById('community-tag-filters');
-    if (!section || !container) return;
-
-    section.style.display = availableTags.length > 0 ? '' : 'none';
-    container.innerHTML = availableTags.map(tag =>
-        `<button class="filter-tag ${tagStateClass(tag)}" data-tag="${escapeHtml(tag)}" title="Click to include, again to exclude">
-            ${escapeHtml(tag)}${tagAffix(tag)}
-        </button>`
-    ).join('');
-
-    const clear = document.getElementById('community-clear-tags');
-    if (clear) {
-        clear.style.display = selectedTags.length > 0 || excludedTags.length > 0 ? '' : 'none';
-    }
-}
-
-// Off -> include -> exclude -> off, matching the ability and mob browsers.
-function toggleTag(tag) {
-    const inc = selectedTags.indexOf(tag);
-    const exc = excludedTags.indexOf(tag);
-
-    if (inc !== -1) {
-        selectedTags.splice(inc, 1);
-        excludedTags.push(tag);
-    } else if (exc !== -1) {
-        excludedTags.splice(exc, 1);
-    } else {
-        selectedTags.push(tag);
-    }
-
-    renderTagFilters();
-    refreshGrid();
-}
-
 function refreshGrid() {
+    tagFilter.refresh();
+
     const grid = document.getElementById('community-grid');
     if (!grid) return;
     grid.innerHTML = renderGrid();
@@ -231,6 +215,7 @@ function openModal(entry) {
     const done = copied.has(row.id);
 
     overlay.style.display = 'flex';
+    overlay.querySelector('.modal-content').scrollTop = 0;
     // The card's own save button targets the canonical directory by id, which a
     // community design is not in — copying to the library is the action here.
     const signedIn = isPublishingAvailable();
@@ -274,6 +259,7 @@ function openModal(entry) {
             voteBtn.disabled = true;
             try {
                 const count = await setVote(row.id, next);
+                track('design.vote', { kind, voted: next });
                 if (next) myVotes.add(row.id); else myVotes.delete(row.id);
                 row.vote_count = count;
                 voteBtn.classList.toggle('voted', next);
@@ -299,9 +285,10 @@ function openModal(entry) {
             reportBtn.disabled = true;
             try {
                 await reportDesign(row.id, reason.trim().slice(0, 500));
+                track('design.report', { kind });
                 reportedThisSession.add(row.id);
                 reportBtn.textContent = 'Reported';
-                alert('Thanks — a moderator will take a look.');
+                alert('Thanks, a moderator will take a look.');
             } catch (err) {
                 reportBtn.disabled = false;
                 alert('Could not send the report: ' + err.message);
@@ -319,6 +306,7 @@ function openModal(entry) {
         } else {
             saveCustomMob(clone);
         }
+        track('design.copy', { kind });
         copied.add(row.id);
         btn.disabled = true;
         btn.textContent = '✓ Copied to library';
@@ -336,6 +324,7 @@ function openExtraInfo(entry) {
     if (!overlay || !body) return;
 
     overlay.style.display = 'flex';
+    overlay.querySelector('.modal-content').scrollTop = 0;
     body.innerHTML = `
         <div class="extra-info-modal">
             <div class="extra-info-header">
@@ -406,21 +395,7 @@ export function init() {
         });
     }
 
-    const tagFilters = document.getElementById('community-tag-filters');
-    if (tagFilters) {
-        tagFilters.addEventListener('click', (e) => {
-            const btn = e.target.closest('button[data-tag]');
-            if (!btn) return;
-            toggleTag(btn.dataset.tag);
-        });
-    }
-
-    document.getElementById('community-clear-tags')?.addEventListener('click', () => {
-        selectedTags = [];
-        excludedTags = [];
-        renderTagFilters();
-        refreshGrid();
-    });
+    tagFilter.init(document.getElementById('app') || document);
 
     document.getElementById('community-modal-close')?.addEventListener('click', closeModal);
     document.getElementById('community-modal-overlay')?.addEventListener('click', (e) => {
@@ -433,6 +408,12 @@ export function init() {
     });
 
     load();
+}
+
+function prune(tags, keep) {
+    for (let i = tags.length - 1; i >= 0; i--) {
+        if (!keep.has(tags[i])) tags.splice(i, 1);
+    }
 }
 
 async function load() {
@@ -461,9 +442,8 @@ async function load() {
     const seen = new Set(entries.flatMap(tagsOf));
     availableTags = [...seen].sort((a, b) => a.localeCompare(b));
     // A re-sort can drop a tag that no longer appears in the returned rows.
-    selectedTags = selectedTags.filter(t => seen.has(t));
-    excludedTags = excludedTags.filter(t => seen.has(t));
+    prune(selectedTags, seen);
+    prune(excludedTags, seen);
 
-    renderTagFilters();
     refreshGrid();
 }

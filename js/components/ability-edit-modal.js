@@ -1,3 +1,5 @@
+import { renderTagEditor, mountTagEditor, readTagEditor } from './tag-editor.js';
+
 export function renderAbilityEditModal() {
     return `
     <div id="ability-edit-overlay" class="modal-overlay" style="display:none;">
@@ -32,8 +34,7 @@ export function renderAbilityEditModal() {
                 </div>
 
                 <div class="edit-field">
-                    <label for="edit-ability-tags">Tags (comma-separated)</label>
-                    <input type="text" id="edit-ability-tags" placeholder="Tag1, Tag2, Tag3" />
+                    ${renderTagEditor('edit-ability-tags')}
                 </div>
 
                 <div class="edit-field">
@@ -87,7 +88,7 @@ export function showAbilityEditModal(ability, onSave) {
     document.getElementById('edit-ability-desc').value = d.abilityDescription || '';
     document.getElementById('edit-ability-power').value = d.power || 1;
     document.getElementById('edit-ability-complexity').value = d.complexity || 1;
-    document.getElementById('edit-ability-tags').value = (d.tags || []).join(', ');
+    mountTagEditor('edit-ability-tags', d.tags || []);
     document.getElementById('edit-ability-extra').value = d.extraInfo || '';
 
     for (let i = 1; i <= 5; i++) {
@@ -118,8 +119,7 @@ export function showAbilityEditModal(ability, onSave) {
     }
 
     function handleSave() {
-        const tagsRaw = document.getElementById('edit-ability-tags').value;
-        const tags = tagsRaw.split(',').map(t => t.trim()).filter(t => t.length > 0);
+        const tags = readTagEditor('edit-ability-tags');
 
         const updatedAbility = {
             id: ability.id,

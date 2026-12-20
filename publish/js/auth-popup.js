@@ -40,7 +40,7 @@ async function run() {
 
     if (session) {
         const delivered = handOffToOpener(session);
-        show('Signed in', delivered ? 'You can close this window.' : 'Signed in — return to the app.');
+        show('Signed in', delivered ? 'You can close this window.' : 'Signed in. Return to the app.');
         if (delivered) setTimeout(() => window.close(), 600);
         return;
     }

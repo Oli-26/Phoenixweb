@@ -21,6 +21,8 @@
         .auth-status h1 { font-size: 1.25rem; color: #2d8659; margin-bottom: .75rem; }
         .auth-status p { color: #4a5568; font-size: .9rem; line-height: 1.5; }
         .auth-error { color: #c53030; }
+        .auth-privacy { margin-top: 1.25rem; font-size: .78rem; color: #718096; }
+        .auth-privacy a { color: #2d8659; }
     </style>
 </head>
 
@@ -28,6 +30,8 @@
 <div class="auth-status">
     <h1 id="auth-heading">Signing you in…</h1>
     <p id="auth-detail">Redirecting to Google.</p>
+    <p class="auth-privacy">Signing in shares your name and email address with this site.
+        <a href="index.html#/privacy" target="_blank" rel="noopener">Privacy notice</a></p>
 </div>
 
 <script type="module" src="js/auth-popup.js"></script>

@@ -11,14 +11,19 @@ function escapeHtml(str) {
 }
 
 function safeHref(url) {
-    return /^(https?:\/\/|mailto:|\/|#)/i.test(url.trim()) ? url.trim() : '';
+    // '/(?!/)' keeps site-relative paths but rejects protocol-relative '//evil.com',
+    // which would otherwise render as an internal-looking link to another origin.
+    return /^(https?:\/\/|mailto:|\/(?!\/)|#)/i.test(url.trim()) ? url.trim() : '';
 }
 
 function inline(text) {
     let out = escapeHtml(text);
     out = out.replace(/&lt;br\s*\/?&gt;/gi, '<br>');   // authors hand-type <br>; honour it, nothing else HTML
     out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
-    out = out.replace(/\[([^\]]+)\]\(([^)]*)\)/g, (m, label, url) => {
+    // Allow one level of balanced parens inside the URL so that links like
+    // https://en.wikipedia.org/wiki/Foo_(bar) survive, and so a rejected URL does
+    // not leave its trailing ')' behind as stray text.
+    out = out.replace(/\[([^\]]+)\]\(((?:[^()]|\([^()]*\))*)\)/g, (m, label, url) => {
         const href = safeHref(url);
         return href
             ? `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`
@@ -39,7 +44,7 @@ export function markdownToPlain(text) {
         .replace(/<br\s*\/?>/gi, ' ')
         .replace(/^\s*(#{1,6}\s+|>\s?|[-*+]\s+)/gm, '')
         .replace(/^\s*([-*_]\s*){3,}$/gm, '')
-        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/\[([^\]]+)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
         .replace(/`([^`]+)`/g, '$1')
         .replace(/(\*\*|__)([^*_]+)\1/g, '$2')
         .replace(/(^|[\s(])[*_]([^*_\n]+)[*_]/g, '$1$2')

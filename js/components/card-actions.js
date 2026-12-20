@@ -1,25 +1,14 @@
 import { renderAbilityCard, scaleAbilityPages } from './ability-card.js';
 import { renderMobCard } from './mob-card.js';
 
-let html2canvasLoaded = null;
+let htmlToImage = null;
 
-function loadHtml2Canvas() {
-    if (html2canvasLoaded) return html2canvasLoaded;
-    html2canvasLoaded = new Promise((resolve, reject) => {
-        if (window.html2canvas) {
-            resolve(window.html2canvas);
-            return;
-        }
-        const script = document.createElement('script');
-        script.src = 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js';
-        script.onload = () => resolve(window.html2canvas);
-        script.onerror = () => {
-            html2canvasLoaded = null;
-            reject(new Error('Failed to load html2canvas'));
-        };
-        document.head.appendChild(script);
+function loadHtmlToImage() {
+    htmlToImage ||= import('https://esm.sh/html-to-image@1.11.11').catch(err => {
+        htmlToImage = null;
+        throw err;
     });
-    return html2canvasLoaded;
+    return htmlToImage;
 }
 
 function ensurePrintContainer() {
@@ -33,23 +22,23 @@ function ensurePrintContainer() {
     return container;
 }
 
-export function printSingleCard(type, itemData, world, widthClass) {
+// iOS WebKit (every iOS browser) prints the top-level page, which is the Wix host
+// when the app is framed, and its print() returns before the page is captured, so
+// the in-page swap to the print container is undone too early. iOS prints from a
+// window of its own instead. iPadOS reports itself as a Mac.
+const PRINTS_FROM_OWN_WINDOW = /iP(hone|ad|od)/.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+export function printBlock(cardHtml) {
+    const block = document.createElement('div');
+    block.className = 'print-card-block';
+    block.innerHTML = cardHtml;
+    return block;
+}
+
+function printInPage(blocks) {
     const container = ensurePrintContainer();
-    container.innerHTML = '';
-
-    const wrapper = document.createElement('div');
-    wrapper.className = 'print-card-block';
-
-    if (type === 'ability') {
-        wrapper.innerHTML = renderAbilityCard(itemData);
-    } else {
-        wrapper.innerHTML = renderMobCard(itemData, world);
-        if (widthClass) {
-            const cardWrapper = wrapper.querySelector('.mob-card-wrapper');
-            if (cardWrapper) cardWrapper.classList.add(widthClass);
-        }
-    }
-    container.appendChild(wrapper);
+    container.replaceChildren(...blocks);
 
     document.body.classList.add('printing-cards');
 
@@ -63,6 +52,70 @@ export function printSingleCard(type, itemData, world, widthClass) {
     });
 }
 
+// Must run inside the click handler, or the window counts as an unrequested popup.
+function printInWindow(blocks) {
+    const win = window.open('', '_blank');
+    if (!win) return false;
+
+    const doc = win.document;
+    doc.open();
+    doc.write(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+<body class="printing-cards print-window">
+<div class="print-window-bar">
+<button type="button" class="modal-action-btn print-card-btn" data-action="print">Print</button>
+<button type="button" class="modal-action-btn" data-action="close">Close</button>
+</div>
+<div class="print-container"></div>
+</body></html>`);
+    doc.close();
+    doc.title = document.title;
+
+    const sheetsLoaded = [...document.querySelectorAll('link[rel="stylesheet"]')].map(source => {
+        const link = doc.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = source.href;
+        const loaded = new Promise(resolve => {
+            link.addEventListener('load', resolve, { once: true });
+            link.addEventListener('error', resolve, { once: true });
+        });
+        doc.head.appendChild(link);
+        return loaded;
+    });
+
+    doc.querySelector('.print-container').append(...blocks.map(block => doc.importNode(block, true)));
+    doc.querySelector('[data-action="print"]').addEventListener('click', () => win.print());
+    doc.querySelector('[data-action="close"]').addEventListener('click', () => win.close());
+
+    Promise.all(sheetsLoaded)
+        .then(() => {
+            // Font files only start loading once text using them is laid out.
+            void doc.body.offsetHeight;
+            return doc.fonts.ready;
+        })
+        .then(() => win.print());
+    return true;
+}
+
+export function printCards(blocks) {
+    if (PRINTS_FROM_OWN_WINDOW && printInWindow(blocks)) return;
+    printInPage(blocks);
+}
+
+export function printSingleCard(type, itemData, world, widthClass) {
+    let block;
+    if (type === 'ability') {
+        block = printBlock(renderAbilityCard(itemData));
+    } else {
+        block = printBlock(renderMobCard(itemData, world));
+        if (widthClass) {
+            const cardWrapper = block.querySelector('.mob-card-wrapper');
+            if (cardWrapper) cardWrapper.classList.add(widthClass);
+        }
+    }
+    printCards([block]);
+}
+
 export async function saveCardAsImage(mob, btn) {
     const cardEl = document.querySelector('.mob-card');
     if (!cardEl) return;
@@ -73,17 +126,13 @@ export async function saveCardAsImage(mob, btn) {
     }
 
     try {
-        const h2c = await loadHtml2Canvas();
-        const canvas = await h2c(cardEl, {
-            backgroundColor: null,
-            scale: 2,
-            useCORS: true,
-            logging: false
-        });
+        const { toPng } = await loadHtmlToImage();
+        await document.fonts.ready;
+        const dataUrl = await toPng(cardEl, { pixelRatio: 2, cacheBust: true });
 
         const link = document.createElement('a');
         link.download = `${(mob.data.name || 'mob').replace(/[^a-z0-9]/gi, '_')}.png`;
-        link.href = canvas.toDataURL('image/png');
+        link.href = dataUrl;
         link.click();
     } catch (err) {
         alert('Failed to capture image: ' + err.message);

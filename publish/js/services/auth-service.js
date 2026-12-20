@@ -31,7 +31,7 @@ export async function signIn() {
 
     // Must be called synchronously from a click or the browser blocks the popup.
     const popup = window.open(popupUrl(), 'phoenix-auth', 'width=520,height=680');
-    if (!popup) throw new Error('Popup blocked — allow popups for this site.');
+    if (!popup) throw new Error('Popup blocked. Allow popups for this site.');
 
     const client = await getClient();
 

@@ -1,0 +1,59 @@
+<!-- Wix Custom Code (Settings > Custom Code), Body - end, on the page that embeds Phoenix.
+     See wix/README.md. Wix's page code cannot resize an embed, so this sizes it to
+     fill the window below the site header; Phoenix scrolls inside it. -->
+<script>
+(function () {
+    var PHOENIX_HOST = 'pheonixdb.netlify.app';
+    var MIN_HEIGHT = 400;
+    // Phone toolbars change the window height as the page scrolls; refitting on
+    // every one of those would make the frame jump.
+    var TOOLBAR_SLACK = 150;
+    var fittedWidth = 0;
+    var fittedHeight = 0;
+
+    function embed() {
+        var frame = document.querySelector(
+            'iframe[data-src*="' + PHOENIX_HOST + '"], iframe[src*="' + PHOENIX_HOST + '"]');
+        return frame && frame.closest('[id^="comp-"]');
+    }
+
+    // The header's green background runs a few px past the header box, and Wix
+    // places the embed a little below that, leaving a strip of white between
+    // them. Measured rather than hard-coded so a header change cannot open a
+    // new gap or hide Phoenix's navbar under it.
+    function closeGap(box) {
+        var header = document.getElementById('SITE_HEADER');
+        if (!header) return;
+        var greenBottom = header.getBoundingClientRect().bottom;
+        header.querySelectorAll('*').forEach(function (el) {
+            var style = getComputedStyle(el);
+            var painted = style.backgroundImage !== 'none' || style.backgroundColor !== 'rgba(0, 0, 0, 0)';
+            var rect = el.getBoundingClientRect();
+            if (painted && rect.width >= window.innerWidth * 0.9) greenBottom = Math.max(greenBottom, rect.bottom);
+        });
+        var gap = box.getBoundingClientRect().top - greenBottom;
+        if (gap > 0 && gap < 40) box.style.marginTop = (parseFloat(getComputedStyle(box).marginTop) - gap) + 'px';
+    }
+
+    function fit(force) {
+        var box = embed();
+        if (!box) return false;
+        if (force) closeGap(box);
+        var width = window.innerWidth;
+        var height = window.innerHeight;
+        if (!force && width === fittedWidth && Math.abs(height - fittedHeight) < TOOLBAR_SLACK) return true;
+        fittedWidth = width;
+        fittedHeight = height;
+        var top = box.getBoundingClientRect().top + window.scrollY;
+        box.style.height = Math.max(MIN_HEIGHT, height - top) + 'px';
+        return true;
+    }
+
+    var tries = 0;
+    (function waitForEmbed() {
+        if (!fit(true) && ++tries < 50) setTimeout(waitForEmbed, 200);
+    })();
+    window.addEventListener('load', function () { fit(true); });
+    window.addEventListener('resize', function () { fit(false); });
+})();
+</script>
